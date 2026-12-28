@@ -5,7 +5,7 @@
 
   Minimalist file manager
 
-  [![License: BSD 2-Clause](https://img.shields.io/badge/License-BSD%202--Clause-blue.svg)](./LICENSE)
+  [![License: BSD 2-Clause](https://img.shields.io/badge/License-BSD%202--Clause-AB2B28.svg)](./LICENSE)
 
   [![Русский](https://img.shields.io/badge/lang-Русский-lightgrey)](README.md)
   [![English](https://img.shields.io/badge/lang-English-blue)](README.en.md)
@@ -57,7 +57,7 @@ Everything is configured in `~/.config/QSFM/config.conf` after the first launch.
 
 **FreeBSD**
 ```
-sudo pkg install xcb libxcb xcb-image xcb-keysyms xcb-cursor freetype2 fontconfig pkgconf gmake
+sudo pkg install libxcb xcb-util-image xcb-util-keysyms xcb-util-cursor freetype2 fontconfig pkgconf gmake
 gmake
 
 ./QSFM

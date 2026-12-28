@@ -38,6 +38,7 @@ SRC = \
 	src/util/utf8.c \
 	src/x11.c
 OBJ = $(SRC:.c=.o)
+PREFIX ?= /usr/local
 
 QSFM: $(OBJ)
 	$(CC) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
@@ -48,6 +49,12 @@ QSFM: $(OBJ)
 clean:
 	rm -f QSFM $(OBJ) $(OBJ:.o=.d)
 
+install: QSFM
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/applications $(DESTDIR)$(PREFIX)/share/doc/qsfm
+	install -m755 QSFM $(DESTDIR)$(PREFIX)/bin/qsfm
+	install -m644 packaging/qsfm.desktop $(DESTDIR)$(PREFIX)/share/applications/qsfm.desktop
+	install -m644 LICENSE $(DESTDIR)$(PREFIX)/share/doc/qsfm/LICENSE
+
 -include $(OBJ:.o=.d)
 
-.PHONY: clean
+.PHONY: clean install

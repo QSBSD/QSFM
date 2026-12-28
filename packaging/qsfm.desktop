@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=QSFM
+Comment=Minimalist file manager
+Exec=qsfm
+Type=Application
+Categories=System;FileTools;FileManager;
