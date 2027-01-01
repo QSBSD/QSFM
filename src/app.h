@@ -16,10 +16,12 @@
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
-#define MAX_PLACES 48
+#define MAX_PLACES 96
+#define MAX_TABS 16
 
 enum { F_LIST, F_PATH, F_SEARCH };
-enum { OP_NONE, OP_COPY, OP_DELETE, OP_MOUNT };
+enum { OP_NONE, OP_COPY, OP_DELETE, OP_MOUNT, OP_TRASH };
+enum { PL_HOME, PL_DESK, PL_MOUNT, PL_DOWNLOADS, PL_PICTURES, PL_MUSIC, PL_VIDEOS, PL_TRASH, PL_BOOKMARK };
 
 typedef struct {
     char *name;
@@ -32,7 +34,7 @@ typedef struct {
 typedef struct {
     char label[64];
     char path[512];
-    int kind; /* 0 home, 1 desktop, 2 mount */
+    int kind; /* PL_* */
     bool mounted;
 } Place;
 
@@ -54,7 +56,11 @@ typedef struct {
     xcb_key_symbols_t *syms;
     uint8_t depth;
     int W, H, cw, fh, asc;
-    xcb_atom_t a_protocols, a_delete, a_clipboard, a_targets, a_urilist, a_utf8, a_wake, a_netwmname;
+    xcb_atom_t a_protocols, a_delete, a_clipboard, a_targets, a_urilist, a_utf8, a_wake, a_netwmname,
+        a_paste, a_files, a_gnome, a_dndfile;
+    xcb_atom_t a_xdndaware, a_xdndenter, a_xdndposition, a_xdndstatus, a_xdndleave, a_xdnddrop, a_xdndfinished,
+        a_xdndsel, a_xdndtypes, a_xdndcopy, a_xdndmove;
+    const char *argv0;
 
     pthread_mutex_t mtx;
     Entry *v;
@@ -80,6 +86,22 @@ typedef struct {
     char nav_path[512];
     char err[512];
     bool has_err;
+
+    struct {
+        char path[PATH_MAX];
+        int top;
+    } tabs[MAX_TABS];
+    int ntabs, tab;
+    int want_top; /* scroll position to restore once the folder is loaded, -1: none */
+    int side_top; /* first visible row of the side panel */
+
+    char **drag; /* files being dragged out of this window */
+    int ndrag;
+    int drop_idx; /* folder under a drag, highlighted; -1: none */
+    int drop_place;
+
+    TI *ti_drag; /* text field in which the mouse selects */
+    xcb_timestamp_t ti_click_time;
 
     bool quit, dirty, drag_sb;
     int drag_off;

@@ -57,7 +57,7 @@ QSFM - Минималистичный файловый менеджер, соч�
 
 **FreeBSD**
 ```
-sudo pkg install libxcb xcb-util-image xcb-util-keysyms xcb-util-cursor freetype2 fontconfig pkgconf gmake
+sudo pkg install libxcb xorgproto xcb-util-keysyms xcb-util-cursor freetype2 fontconfig pkgconf gmake
 gmake
 
 ./QSFM
@@ -65,7 +65,7 @@ gmake
 
 **Ubuntu/Debian**
 ```
-sudo apt install build-essential pkg-config libxcb1-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-cursor-dev libfreetype-dev libfontconfig1-dev
+sudo apt install build-essential pkg-config libxcb1-dev x11proto-dev libxcb-keysyms1-dev libxcb-cursor-dev libfreetype-dev libfontconfig1-dev
 make
 
 ./QSFM
@@ -110,3 +110,27 @@ Copyright (c) 2026, QSBSD Contributors
 ОБРАЗОМ В РЕЗУЛЬТАТЕ ИСПОЛЬЗОВАНИЯ ДАННОГО ПРОГРАММНОГО ОБЕСПЕЧЕНИЯ, ДАЖЕ ЕСЛИ
 БЫЛО СООБЩЕНО О ВОЗМОЖНОСТИ ТАКИХ УБЫТКОВ.
 ```
+
+## Вкладки, закладки, корзина, перетаскивание
+
+| Действие | Клавиши и мышь |
+|---|---|
+| Новая вкладка / закрыть / следующая / предыдущая | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab |
+| Папка в фоновой вкладке, закрытие вкладки | средняя кнопка мыши |
+| Новое окно | Ctrl+N |
+| Добавить текущую папку в закладки | Ctrl+D (убрать: правая кнопка по закладке) |
+| В корзину / удалить навсегда | Delete / Shift+Delete |
+| Перетаскивание | перемещение; с Ctrl — копирование |
+
+Папки боковой панели задаются в `~/.config/QSFM/config.conf`:
+
+```
+dir_desktop = ~/Desktop
+dir_downloads = ~/Downloads
+dir_pictures = ~/Pictures
+dir_music = ~/Music
+dir_videos = ~/Videos
+dir_trash = ~/.local/share/Trash
+```
+
+Пустое значение — автоматически, `-` — не показывать. `dir_trash = -` отключает корзину полностью: Delete удаляет навсегда (с подтверждением).

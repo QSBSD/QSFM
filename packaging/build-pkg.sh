@@ -31,7 +31,6 @@ licenses: [BSD2CLAUSE]
 deps: {
 MAN
     dep libxcb
-    dep xcb-util-image
     dep xcb-util-keysyms
     dep xcb-util-cursor
     dep freetype2

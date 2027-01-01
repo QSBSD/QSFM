@@ -1,5 +1,10 @@
 #include "ui/menu.h"
 #include "fs/mount.h"
+#include "config.h"
+#include "fs/bookmarks.h"
+#include "fs/trash.h"
+#include "ui/tabs.h"
+#include "util/path.h"
 #include "fs/selection.h"
 #include "ui/actions.h"
 #include "ui/clipboard.h"
@@ -49,6 +54,8 @@ void menu_close(void)
 static void menu_show(int rx, int ry)
 {
     menu.w = MENU_W;
+    if (menu.w < 23 * g.cw + sc(24))
+        menu.w = 23 * g.cw + sc(24);
     menu.h = menu.n * MENU_IH + 2 * MENU_PAD;
     menu.hot = -1;
     if (rx + menu.w > g.scr->width_in_pixels)
@@ -72,36 +79,62 @@ static void menu_show(int rx, int ry)
 void menu_list(int rx, int ry, bool on_item)
 {
     int ns = sel_count();
+    bool trash = !strcmp(g.cwd, trash_files_dir()), deeper = in_trash(g.cwd);
     menu.n = 0;
     menu.place = -1;
     if (on_item) {
+        bool dir = ns == 1 && selected_is_dir();
         menu_add("Открыть", M_OPEN, ns >= 1);
-        if (ns == 1 && selected_is_dir())
+        if (dir) {
+            menu_add("Открыть в новой вкладке", M_NEWTAB, true);
             menu_add("Открыть в терминале", M_TERM, true);
+            menu_add("Добавить в закладки", M_BOOKMARK, true);
+        }
         menu_add("Копировать", M_COPY, ns >= 1);
         menu_add("Вырезать", M_CUT, ns >= 1);
-        menu_add("Переименовать", M_RENAME, ns == 1);
-        menu_add("Удалить", M_DELETE, ns >= 1);
+        menu_add("Переименовать", M_RENAME, ns == 1 && !trash);
+        if (trash)
+            menu_add("Восстановить", M_RESTORE, ns >= 1);
+        else if (!deeper && !cfg.trash_hidden)
+            menu_add("В корзину", M_TRASH, ns >= 1);
+        menu_add("Удалить навсегда", M_DELETE, ns >= 1);
         menu_add("Свойства", M_PROPS, true);
     } else {
         menu_add("Новая папка", M_NEWDIR, true);
         menu_add("Новый файл", M_NEWFILE, true);
-        menu_add("Вставить", M_PASTE, g.nclip > 0);
+        menu_add("Вставить", M_PASTE, true);
+        menu_add("Папку в закладки", M_BOOKMARK_CWD, true);
+        if (trash)
+            menu_add("Очистить корзину", M_EMPTY, g.n > 0);
+        menu_add("Свойства", M_PROPS, true);
     }
     menu_show(rx, ry);
 }
 
 void menu_place(int i, int rx, int ry)
 {
-    if (g.places[i].kind != 2)
-        return;
+    Place *p = &g.places[i];
     menu.n = 0;
     menu.place = i;
-    if (g.places[i].mounted)
-        menu_add("Отмонтировать", M_UMOUNT, strcmp(g.places[i].path, "/") != 0);
-    else
-        menu_add("Смонтировать", M_MOUNT, true);
+    menu_add("Открыть в новой вкладке", M_NEWTAB, p->mounted);
+    if (p->kind == PL_MOUNT) {
+        if (p->mounted)
+            menu_add("Отмонтировать", M_UMOUNT, strcmp(p->path, "/") != 0);
+        else
+            menu_add("Смонтировать", M_MOUNT, true);
+    } else if (p->kind == PL_BOOKMARK) {
+        menu_add("Убрать из закладок", M_UNBOOKMARK, true);
+    } else if (p->kind == PL_TRASH) {
+        menu_add("Очистить корзину", M_EMPTY, true);
+    }
     menu_show(rx, ry);
+}
+
+static void bookmark_selected(void)
+{
+    char full[PATH_MAX];
+    if (selected_dir(full, sizeof full))
+        bookmark_add(full);
 }
 
 static void menu_activate(int id, int place)
@@ -118,6 +151,21 @@ static void menu_activate(int id, int place)
     case M_NEWDIR: dlg_open(DK_INPUT, DA_NEWDIR, "Новая папка", "Имя папки:", "Новая папка", NULL); break;
     case M_NEWFILE: dlg_open(DK_INPUT, DA_NEWFILE, "Новый файл", "Имя файла:", "Новый файл", NULL); break;
     case M_PROPS: ask_props(); break;
+    case M_TRASH: ask_trash(); break;
+    case M_RESTORE: restore_selected(); break;
+    case M_EMPTY: ask_empty_trash(); break;
+    case M_NEWTAB:
+        if (place >= 0)
+            tab_new(g.places[place].path, true);
+        else
+            open_in_tab_selected();
+        break;
+    case M_BOOKMARK: bookmark_selected(); break;
+    case M_BOOKMARK_CWD: bookmark_add(g.cwd); break;
+    case M_UNBOOKMARK:
+        if (place >= 0)
+            bookmark_remove(g.places[place].path);
+        break;
     case M_MOUNT:
         if (place >= 0) start_mount(g.places[place].path, 'm');
         break;

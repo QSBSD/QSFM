@@ -8,5 +8,4 @@ typedef struct {
 } SvgBitmap;
 
 int svg_render(const char *svg, int size, SvgBitmap *out);
-void svg_free(SvgBitmap *b);
 #endif

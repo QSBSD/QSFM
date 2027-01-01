@@ -4,11 +4,10 @@
 #include "util/utf8.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define BATCH 256
 
 void list_clear(void)
 {
@@ -30,38 +29,11 @@ static int cmp_entry(const void *a, const void *b)
     return u8_casecmp(x->name, y->name);
 }
 
-static void push_batch(Job *j, Entry *b, int *nb)
-{
-    pthread_mutex_lock(&g.mtx);
-    if (!atomic_load(&j->cancel)) {
-        if (g.n + (size_t)*nb > g.cap) {
-            size_t nc = g.cap ? g.cap * 2 : 1024;
-            while (nc < g.n + (size_t)*nb)
-                nc *= 2;
-            Entry *nv = realloc(g.v, nc * sizeof *nv);
-            if (nv) {
-                g.v = nv;
-                g.cap = nc;
-            }
-        }
-        if (g.n + (size_t)*nb <= g.cap) {
-            memcpy(g.v + g.n, b, (size_t)*nb * sizeof(Entry));
-            g.n += (size_t)*nb;
-            *nb = 0;
-        }
-    }
-    pthread_mutex_unlock(&g.mtx);
-    for (int i = 0; i < *nb; i++)
-        free(b[i].name);
-    *nb = 0;
-    wake();
-}
-
 static void *load_thread(void *arg)
 {
     Job *j = arg;
-    Entry batch[BATCH];
-    int nb = 0;
+    Entry *v = NULL;
+    size_t n = 0, cap = 0;
     DIR *d = opendir(j->path);
     if (!d) {
         post_err(j->path, errno);
@@ -69,22 +41,27 @@ static void *load_thread(void *arg)
         struct dirent *de;
         while (!atomic_load(&j->cancel) && (de = readdir(d))) {
             const char *nm = de->d_name;
-            if (nm[0] == '.' && (!nm[1] || (nm[1] == '.' && !nm[2])))
-                continue;
-            if (nm[0] == '.' && !j->hidden)
+            if (is_dot(nm) || (nm[0] == '.' && !j->hidden))
                 continue;
             if (j->pat[0] && !u8_contains_ci(nm, j->pat))
                 continue;
-            char full[PATH_MAX];
-            if (path_join(full, sizeof full, j->path, nm))
-                continue;
+            if (n == cap) {
+                size_t nc = cap ? cap * 2 : 1024;
+                Entry *nv = realloc(v, nc * sizeof *nv);
+                if (!nv) {
+                    post_err(j->path, ENOMEM);
+                    break;
+                }
+                v = nv;
+                cap = nc;
+            }
             Entry e;
             memset(&e, 0, sizeof e);
             struct stat st;
-            if (lstat(full, &st) == 0) {
+            if (fstatat(dirfd(d), nm, &st, AT_SYMLINK_NOFOLLOW) == 0) {
                 if (S_ISLNK(st.st_mode)) {
                     struct stat s2;
-                    if (stat(full, &s2) == 0)
+                    if (fstatat(dirfd(d), nm, &s2, 0) == 0)
                         e.is_dir = S_ISDIR(s2.st_mode);
                 } else {
                     e.is_dir = S_ISDIR(st.st_mode);
@@ -94,27 +71,30 @@ static void *load_thread(void *arg)
                 e.mode = st.st_mode;
             }
             e.name = strdup(nm);
-            if (!e.name)
-                continue;
-            batch[nb++] = e;
-            if (nb == BATCH)
-                push_batch(j, batch, &nb);
+            if (e.name)
+                v[n++] = e;
         }
         closedir(d);
-        if (nb)
-            push_batch(j, batch, &nb);
     }
+    if (n && !atomic_load(&j->cancel))
+        qsort(v, n, sizeof *v, cmp_entry);
     pthread_mutex_lock(&g.mtx);
     if (!atomic_load(&j->cancel)) {
-        if (g.n)
-            qsort(g.v, g.n, sizeof(Entry), cmp_entry);
-        for (size_t i = 0; i < g.n; i++)
-            g.v[i].sel = false;
+        /* the list was emptied by start_load */
+        free(g.v);
+        g.v = v;
+        g.n = n;
+        g.cap = cap;
+        v = NULL;
+        n = 0;
         g.loading = false;
     }
     if (g.job == j)
         g.job = NULL;
     pthread_mutex_unlock(&g.mtx);
+    for (size_t i = 0; i < n; i++)
+        free(v[i].name);
+    free(v);
     free(j);
     wake();
     return NULL;

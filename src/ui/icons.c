@@ -1,9 +1,9 @@
 #include "ui/icons.h"
 #include "app.h"
+#include "ui/gfx.h"
 #include "config.h"
 #include "ui/theme.h"
 #include "svg/svgrender.h"
-#include <xcb/xcb_image.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,22 +11,35 @@
 #define SVG_HEAD "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\">"
 
 /* '@' is replaced with the icon colour */
+#define SVG_UP \
+    SVG_HEAD "<path d=\"M12 3l8 9h-5v9H9v-9H4z\" fill=\"@\"/></svg>"
+#define SVG_DRIVE \
+    SVG_HEAD "<rect x=\"2.9\" y=\"8.9\" width=\"18.2\" height=\"8.2\" rx=\"2\" fill=\"none\" stroke=\"@\" stroke-width=\"1.8\"/>" \
+    "<rect x=\"5.5\" y=\"11.5\" width=\"7\" height=\"3\" fill=\"@\"/>" \
+    "<circle cx=\"18\" cy=\"13\" r=\"1.5\" fill=\"@\"/></svg>"
+
 static const char *svg_src[IC_COUNT] = {
     SVG_HEAD "<path d=\"M2 5h7l2 2h11v3H2z\" fill=\"@\"/><path d=\"M2 11h20v9H2z\" fill=\"@\"/></svg>",
     SVG_HEAD "<path d=\"M5 2h9l5 5v15H5z\" fill=\"none\" stroke=\"@\" stroke-width=\"1.6\"/>"
              "<path d=\"M14 2v5h5\" fill=\"none\" stroke=\"@\" stroke-width=\"1.6\"/></svg>",
-    SVG_HEAD "<path d=\"M12 3l8 9h-5v9H9v-9H4z\" fill=\"@\"/></svg>",
-    SVG_HEAD "<path d=\"M12 3l8 9h-5v9H9v-9H4z\" fill=\"@\"/></svg>",
+    SVG_UP,
+    SVG_UP,
     SVG_HEAD "<path d=\"M12 3l10 9h-3v9h-5v-6h-4v6H5v-9H2z\" fill=\"@\"/></svg>",
     SVG_HEAD "<rect x=\"2.9\" y=\"4.9\" width=\"18.2\" height=\"11.2\" rx=\"1\" fill=\"none\" stroke=\"@\" stroke-width=\"1.8\"/>"
              "<rect x=\"9\" y=\"18\" width=\"6\" height=\"2\" fill=\"@\"/>"
              "<rect x=\"6\" y=\"20\" width=\"12\" height=\"1.5\" fill=\"@\"/></svg>",
-    SVG_HEAD "<rect x=\"2.9\" y=\"8.9\" width=\"18.2\" height=\"8.2\" rx=\"2\" fill=\"none\" stroke=\"@\" stroke-width=\"1.8\"/>"
-             "<rect x=\"5.5\" y=\"11.5\" width=\"7\" height=\"3\" fill=\"@\"/>"
-             "<circle cx=\"18\" cy=\"13\" r=\"1.5\" fill=\"@\"/></svg>",
-    SVG_HEAD "<rect x=\"2.9\" y=\"8.9\" width=\"18.2\" height=\"8.2\" rx=\"2\" fill=\"none\" stroke=\"@\" stroke-width=\"1.8\"/>"
-             "<rect x=\"5.5\" y=\"11.5\" width=\"7\" height=\"3\" fill=\"@\"/>"
-             "<circle cx=\"18\" cy=\"13\" r=\"1.5\" fill=\"@\"/></svg>",
+    SVG_DRIVE,
+    SVG_DRIVE,
+    SVG_HEAD "<path d=\"M9 3h6v8h4l-7 7-7-7h4z\" fill=\"@\"/><path d=\"M4 19h16v2H4z\" fill=\"@\"/></svg>",
+    SVG_HEAD "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" fill=\"none\" stroke=\"@\" stroke-width=\"1.8\"/>"
+             "<path d=\"M5 18l5-7 4 5 2-2 3 4z\" fill=\"@\"/></svg>",
+    SVG_HEAD "<path d=\"M9 4h11v3h-9v11H9z\" fill=\"@\"/><path d=\"M18 6h2v10h-2z\" fill=\"@\"/>"
+             "<circle cx=\"7.5\" cy=\"18\" r=\"3.5\" fill=\"@\"/><circle cx=\"16.5\" cy=\"16\" r=\"3.5\" fill=\"@\"/></svg>",
+    SVG_HEAD "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" fill=\"none\" stroke=\"@\" stroke-width=\"1.8\"/>"
+             "<path d=\"M10 9l6 3-6 3z\" fill=\"@\"/></svg>",
+    SVG_HEAD "<path d=\"M4 5h16v2H4z\" fill=\"@\"/><path d=\"M9 2h6v2H9z\" fill=\"@\"/>"
+             "<path d=\"M6 8h12l-1 14H7z\" fill=\"@\"/></svg>",
+    SVG_HEAD "<path d=\"M6 3h12v19l-6-5-6 5z\" fill=\"@\"/></svg>",
 };
 
 /* colour: 0 = normal, 1 = dim, 2 = on selection */
@@ -67,28 +80,17 @@ void icon_draw(int id, int x, int y, uint32_t bg, bool on_sel)
     SvgBitmap *b = on_sel ? &icons_sel[id] : &icons[id];
     if (!b->rgba)
         return;
-    uint32_t stride = (uint32_t)b->w * 4;
-    uint8_t *buf = malloc((size_t)stride * (size_t)b->h);
-    if (!buf)
+    uint32_t *pix = gfx_pixels((size_t)b->w * (size_t)b->h);
+    if (!pix)
         return;
-    xcb_image_t *im = xcb_image_create_native(g.c, (uint16_t)b->w, (uint16_t)b->h, XCB_IMAGE_FORMAT_Z_PIXMAP, g.depth,
-                                              NULL, stride * (uint32_t)b->h, buf);
-    if (!im) {
-        free(buf);
-        return;
-    }
     unsigned br = (bg >> 16) & 255, bgc = (bg >> 8) & 255, bb = bg & 255;
-    for (int j = 0; j < b->h; j++) {
-        for (int i = 0; i < b->w; i++) {
-            const uint8_t *p = b->rgba + ((size_t)j * b->w + i) * 4;
-            unsigned a = p[3];
-            unsigned r = (p[0] * a + br * (255 - a)) / 255;
-            unsigned gg = (p[1] * a + bgc * (255 - a)) / 255;
-            unsigned bl = (p[2] * a + bb * (255 - a)) / 255;
-            xcb_image_put_pixel(im, (uint32_t)i, (uint32_t)j, (r << 16) | (gg << 8) | bl);
-        }
+    for (size_t i = 0; i < (size_t)b->w * (size_t)b->h; i++) {
+        const uint8_t *p = b->rgba + i * 4;
+        unsigned a = p[3];
+        unsigned r = (p[0] * a + br * (255 - a)) / 255;
+        unsigned gg = (p[1] * a + bgc * (255 - a)) / 255;
+        unsigned bl = (p[2] * a + bb * (255 - a)) / 255;
+        pix[i] = (r << 16) | (gg << 8) | bl;
     }
-    xcb_image_put(g.c, g.dr, g.gc, im, (int16_t)x, (int16_t)y, 0);
-    xcb_image_destroy(im);
-    free(buf);
+    gfx_put(x, y, b->w, b->h, pix);
 }

@@ -3,14 +3,18 @@
 #include "x11.h"
 #include "fs/places.h"
 #include "ui/nav.h"
+#include "ui/tabs.h"
 #include "ui/ui.h"
+#include "util/path.h"
 #include <locale.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
+    g.argv0 = argv[0];
     signal(SIGPIPE, SIG_IGN);
     config_load();
     setlocale(LC_TIME, ""); /* month and weekday names in date_format */
@@ -27,17 +31,17 @@ int main(void)
     pthread_mutex_lock(&g.mtx);
     const char *home = getenv("HOME");
     char start[PATH_MAX];
-    if (cfg.start_dir[0] == '~' && home)
-        snprintf(start, sizeof start, "%s%s", home, cfg.start_dir + 1);
-    else
-        snprintf(start, sizeof start, "%s", cfg.start_dir);
+    path_expand(cfg.start_dir, start, sizeof start);
     if (!start[0])
         snprintf(start, sizeof start, "%s", home && *home ? home : "/");
+    if (argc > 1) /* folder to open */
+        snprintf(start, sizeof start, "%s", argv[1]);
     navigate(start);
     if (!g.cwd[0])
         navigate(home && *home ? home : "/");
     if (!g.cwd[0])
         navigate("/");
+    tabs_init();
     if (config_warnings()[0])
         err_msg(config_warnings());
     pthread_mutex_unlock(&g.mtx);
@@ -63,6 +67,11 @@ int main(void)
     if (g.job)
         atomic_store(&g.job->cancel, true);
     pthread_mutex_unlock(&g.mtx);
+    /* let a running copy or move finish: its thread dies with the process */
+    xcb_unmap_window(g.c, g.win);
+    xcb_flush(g.c);
+    while (atomic_load(&g.busy))
+        usleep(50000);
     xcb_disconnect(g.c);
     return 0;
 }

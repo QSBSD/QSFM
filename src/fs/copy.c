@@ -1,8 +1,9 @@
+#define _GNU_SOURCE /* copy_file_range */
 #include "fs/copy.h"
 #include "app.h"
 #include "fs/delete.h"
 #include "fs/opctx.h"
-#include "fs/selection.h"
+#include "ui/dnd.h"
 #include "util/path.h"
 #include <dirent.h>
 #include <errno.h>
@@ -12,14 +13,35 @@
 #include <string.h>
 #include <unistd.h>
 
-#define BUFSZ (256 * 1024)
-
 typedef struct {
-    char **src;
+    CopyItem *it;
     int n;
     bool move;
-    char dst[PATH_MAX];
+    xcb_window_t dnd_src;
 } CopyJob;
+
+/* size of the regular files inside the folder */
+static long long walk_dir(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d)
+        return 0;
+    long long sum = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        struct stat st;
+        char sub[PATH_MAX];
+        if (is_dot(de->d_name) ||
+            fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW))
+            continue;
+        if (S_ISREG(st.st_mode))
+            sum += st.st_size;
+        else if (S_ISDIR(st.st_mode) && !path_join(sub, sizeof sub, path, de->d_name))
+            sum += walk_dir(sub);
+    }
+    closedir(d);
+    return sum;
+}
 
 static long long walk_size(const char *path)
 {
@@ -28,22 +50,7 @@ static long long walk_size(const char *path)
         return 0;
     if (S_ISREG(st.st_mode))
         return st.st_size;
-    if (!S_ISDIR(st.st_mode))
-        return 0;
-    long long sum = 0;
-    DIR *d = opendir(path);
-    if (!d)
-        return 0;
-    struct dirent *de;
-    while ((de = readdir(d))) {
-        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
-            continue;
-        char sub[PATH_MAX];
-        if (path_join(sub, sizeof sub, path, de->d_name) == 0)
-            sum += walk_size(sub);
-    }
-    closedir(d);
-    return sum;
+    return S_ISDIR(st.st_mode) ? walk_dir(path) : 0;
 }
 
 static int copy_file(const char *src, const char *dst, mode_t mode, Ctx *c)
@@ -60,6 +67,14 @@ static int copy_file(const char *src, const char *dst, mode_t mode, Ctx *c)
         close(in);
         ctx_set(c, dst, e);
         return -1;
+    }
+    /* reflink or in-kernel copy; the loop below finishes whatever is left */
+    for (;;) {
+        ssize_t r = copy_file_range(in, NULL, out, NULL, 4 << 20, 0);
+        if (r <= 0)
+            break;
+        atomic_fetch_add(&g.done, r);
+        ctx_tick(c);
     }
     for (;;) {
         ssize_t r = read(in, c->buf, BUFSZ);
@@ -85,6 +100,12 @@ static int copy_file(const char *src, const char *dst, mode_t mode, Ctx *c)
         }
         atomic_fetch_add(&g.done, r);
         ctx_tick(c);
+    }
+    struct stat st;
+    if (!fstat(in, &st)) { /* keep the permissions (despite umask) and the times */
+        const struct timespec ts[2] = {st.st_atim, st.st_mtim};
+        fchmod(out, st.st_mode & 0777);
+        futimens(out, ts);
     }
     close(in);
     if (close(out)) {
@@ -125,8 +146,17 @@ static int copy_tree(const char *src, const char *dst, Ctx *c)
     }
     if (S_ISREG(st.st_mode))
         return copy_file(src, dst, st.st_mode, c);
-    if (!S_ISDIR(st.st_mode))
+    if (S_ISFIFO(st.st_mode)) {
+        if (mkfifo(dst, st.st_mode & 0777)) {
+            ctx_set(c, dst, errno);
+            return -1;
+        }
         return 0;
+    }
+    if (!S_ISDIR(st.st_mode)) { /* sockets and devices: failing keeps a move from deleting them */
+        ctx_set(c, src, ENOTSUP);
+        return -1;
+    }
     if (mkdir(dst, (st.st_mode & 0777) | 0700)) {
         ctx_set(c, dst, errno);
         return -1;
@@ -138,7 +168,7 @@ static int copy_tree(const char *src, const char *dst, Ctx *c)
     }
     struct dirent *de;
     while ((de = readdir(d))) {
-        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+        if (is_dot(de->d_name))
             continue;
         char s2[PATH_MAX], d2[PATH_MAX];
         if (path_join(s2, sizeof s2, src, de->d_name) || path_join(d2, sizeof d2, dst, de->d_name)) {
@@ -155,11 +185,13 @@ static int copy_tree(const char *src, const char *dst, Ctx *c)
     }
     closedir(d);
     chmod(dst, st.st_mode & 0777);
+    const struct timespec ts[2] = {st.st_atim, st.st_mtim};
+    utimensat(AT_FDCWD, dst, ts, 0);
     return 0;
 }
 
 /* name conflict: "name (копия).ext", "name (копия 2).ext", ... */
-static int unique_dst(const char *dir, const char *name, bool isdir, char *out, size_t n)
+int unique_dst(const char *dir, const char *name, bool isdir, char *out, size_t n)
 {
     struct stat st;
     if (path_join(out, n, dir, name))
@@ -190,113 +222,188 @@ static int unique_dst(const char *dir, const char *name, bool isdir, char *out, 
     return -1;
 }
 
+int fs_move(const char *src, const char *dst, Ctx *c)
+{
+    if (rename(src, dst) == 0)
+        return 0;
+    if (errno != EXDEV) {
+        ctx_set(c, src, errno);
+        return -1;
+    }
+    if (copy_tree(src, dst, c))
+        return -1;
+    return rm_tree(src, c);
+}
+
+/* replaces the file dst with src atomically */
+static int replace_file(const char *src, const char *dst, bool move, Ctx *c)
+{
+    if (move) {
+        if (rename(src, dst) == 0)
+            return 0;
+        if (errno != EXDEV) {
+            ctx_set(c, src, errno);
+            return -1;
+        }
+    }
+    char dir[PATH_MAX], tmp[PATH_MAX];
+    path_parent(dst, dir, sizeof dir);
+    int r = snprintf(tmp, sizeof tmp, "%s/.qsfm-%ld.tmp", dir, (long)getpid());
+    if (r < 0 || (size_t)r >= sizeof tmp) {
+        ctx_set(c, dst, ENAMETOOLONG);
+        return -1;
+    }
+    unlink(tmp);
+    if (copy_tree(src, tmp, c))
+        return -1;
+    if (rename(tmp, dst)) {
+        int e = errno;
+        unlink(tmp);
+        ctx_set(c, dst, e);
+        return -1;
+    }
+    if (move && unlink(src)) {
+        ctx_set(c, src, errno);
+        return -1;
+    }
+    return 0;
+}
+
+/* overwrite: folders are merged, files are replaced */
+static int put_over(const char *src, const char *dst, bool move, Ctx *c)
+{
+    struct stat a, b;
+    if (lstat(src, &a)) {
+        ctx_set(c, src, errno);
+        return -1;
+    }
+    if (lstat(dst, &b)) {
+        if (move)
+            return fs_move(src, dst, c);
+        return copy_tree(src, dst, c);
+    }
+    if (a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+        return 0;
+    if (S_ISDIR(a.st_mode) != S_ISDIR(b.st_mode)) {
+        ctx_set(c, dst, S_ISDIR(b.st_mode) ? EISDIR : ENOTDIR);
+        return -1;
+    }
+    if (!S_ISDIR(a.st_mode)) {
+        if (!S_ISREG(a.st_mode) && !S_ISLNK(a.st_mode))
+            return 0;
+        return replace_file(src, dst, move, c);
+    }
+    DIR *d = opendir(src);
+    if (!d) {
+        ctx_set(c, src, errno);
+        return -1;
+    }
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (is_dot(de->d_name))
+            continue;
+        char s2[PATH_MAX], d2[PATH_MAX];
+        if (path_join(s2, sizeof s2, src, de->d_name) || path_join(d2, sizeof d2, dst, de->d_name)) {
+            closedir(d);
+            ctx_set(c, src, ENAMETOOLONG);
+            return -1;
+        }
+        if (put_over(s2, d2, move, c)) {
+            int e = errno;
+            closedir(d);
+            errno = e;
+            return -1;
+        }
+    }
+    closedir(d);
+    if (move && rmdir(src) && errno != ENOTEMPTY) {
+        ctx_set(c, src, errno);
+        return -1;
+    }
+    return 0;
+}
+
+static void items_free(CopyItem *it, int n)
+{
+    for (int i = 0; i < n; i++) {
+        free(it[i].src);
+        free(it[i].dst);
+    }
+    free(it);
+}
+
 static void *copy_thread(void *arg)
 {
     CopyJob *j = arg;
     Ctx c;
     memset(&c, 0, sizeof c);
     c.buf = malloc(BUFSZ);
+    bool ok = c.buf != NULL;
     if (!c.buf) {
         post_err("malloc", ENOMEM);
     } else {
         long long total = 0;
-        for (int i = 0; i < j->n; i++)
-            total += walk_size(j->src[i]);
-        atomic_store(&g.done, 0);
+        for (int i = 0; i < j->n; i++) {
+            struct stat a, b;
+            char dir[PATH_MAX];
+            path_parent(j->it[i].dst, dir, sizeof dir);
+            /* a move within one file system is a rename: nothing to count */
+            if (j->move && !lstat(j->it[i].src, &a) && !stat(dir, &b) && a.st_dev == b.st_dev)
+                continue;
+            total += walk_size(j->it[i].src);
+        }
         atomic_store(&g.total, total);
         wake();
-        for (int i = 0; i < j->n; i++) {
+        for (int i = 0; i < j->n && ok; i++) {
+            const char *src = j->it[i].src, *to = j->it[i].dst;
             struct stat st;
-            char dst[PATH_MAX];
-            if (lstat(j->src[i], &st)) {
-                post_err(j->src[i], errno);
+            char dir[PATH_MAX], dst[PATH_MAX];
+            if (lstat(src, &st)) {
+                post_err(src, errno);
+                ok = false;
                 break;
             }
-            if (S_ISDIR(st.st_mode)) {
-                char rs[PATH_MAX], rd[PATH_MAX];
-                if (realpath(j->src[i], rs) && realpath(j->dst, rd)) {
-                    size_t l = strlen(rs);
-                    if (strncmp(rd, rs, l) == 0 && (rd[l] == '/' || rd[l] == 0)) {
-                        post_msg(j->move ? "Нельзя переместить папку в саму себя" : "Нельзя копировать папку в саму себя");
-                        break;
-                    }
+            int r;
+            if (j->it[i].overwrite) {
+                r = put_over(src, to, j->move, &c);
+            } else {
+                /* the name may have been taken meanwhile */
+                path_parent(to, dir, sizeof dir);
+                if (unique_dst(dir, path_base(to), S_ISDIR(st.st_mode), dst, sizeof dst)) {
+                    post_err(to, errno);
+                    ok = false;
+                    break;
                 }
+                r = j->move ? fs_move(src, dst, &c) : copy_tree(src, dst, &c);
             }
-            if (j->move) {
-                char par[PATH_MAX];
-                path_parent(j->src[i], par, sizeof par);
-                if (strcmp(par, j->dst) == 0)
-                    continue; /* already here */
-            }
-            if (unique_dst(j->dst, path_base(j->src[i]), S_ISDIR(st.st_mode), dst, sizeof dst)) {
-                post_err(j->src[i], errno);
-                break;
-            }
-            if (j->move && rename(j->src[i], dst) == 0)
-                continue;
-            if (j->move && errno != EXDEV) {
-                post_err(j->src[i], errno);
-                break;
-            }
-            if (copy_tree(j->src[i], dst, &c)) {
+            if (r) {
                 post_err(c.ctx, errno);
-                break;
-            }
-            if (j->move && rm_tree(j->src[i], &c)) {
-                post_err(c.ctx, errno);
-                break;
+                ok = false;
             }
         }
         free(c.buf);
     }
-    paths_free(j->src, j->n);
+    items_free(j->it, j->n);
+    dnd_send_finished(j->dnd_src, ok);
     free(j);
-    atomic_store(&g.busy, 0);
-    atomic_store(&g.reload, 1);
-    wake();
+    op_end();
     return NULL;
 }
 
-/* main thread, g.mtx held; takes ownership of paths */
-static void start_job(char **paths, int n, const char *dst, bool move)
+/* main thread, g.mtx held; takes ownership of items */
+bool start_transfer(CopyItem *items, int n, bool move, xcb_window_t dnd_src)
 {
-    int exp = 0;
-    if (!atomic_compare_exchange_strong(&g.busy, &exp, 1)) {
-        err_msg("Операция уже выполняется");
-        paths_free(paths, n);
-        return;
-    }
     CopyJob *j = calloc(1, sizeof *j);
-    if (!j) {
-        atomic_store(&g.busy, 0);
-        paths_free(paths, n);
-        return;
+    if (j) {
+        j->it = items;
+        j->n = n;
+        j->move = move;
+        j->dnd_src = dnd_src;
+        if (op_start(OP_COPY, copy_thread, j))
+            return true;
     }
-    j->src = paths;
-    j->n = n;
-    j->move = move;
-    snprintf(j->dst, sizeof j->dst, "%s", dst);
-    atomic_store(&g.opkind, OP_COPY);
-    atomic_store(&g.done, 0);
-    atomic_store(&g.total, 0);
-    pthread_t t;
-    int r = pthread_create(&t, NULL, copy_thread, j);
-    if (r) {
-        atomic_store(&g.busy, 0);
-        paths_free(paths, n);
-        free(j);
-        err_set("pthread_create", r);
-    } else {
-        pthread_detach(t);
-    }
-}
-
-void start_copy(char **paths, int n, const char *dst)
-{
-    start_job(paths, n, dst, false);
-}
-
-void start_move(char **paths, int n, const char *dst)
-{
-    start_job(paths, n, dst, true);
+    free(j);
+    items_free(items, n);
+    dnd_send_finished(dnd_src, false);
+    return false;
 }

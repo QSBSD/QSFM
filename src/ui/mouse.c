@@ -5,6 +5,10 @@
 #include "fs/mount.h"
 #include "fs/selection.h"
 #include "ui/dialog.h"
+#include "ui/dnd.h"
+#include "ui/tabs.h"
+#include "fs/trash.h"
+#include <errno.h>
 #include "ui/layout.h"
 #include "ui/menu.h"
 #include "ui/nav.h"
@@ -15,12 +19,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int place_at(int by)
+static void open_place(int i)
 {
-    if (by < PLACE_Y0)
-        return -1;
-    int i = (by - PLACE_Y0) / PLACE_H;
-    return i < g.nplaces ? i : -1;
+    Place *p = &g.places[i];
+    struct stat st;
+    if (!p->mounted) {
+        start_mount(p->path, 'm');
+        return;
+    }
+    /* the standard folders are created on first use */
+    if (stat(p->path, &st) && errno == ENOENT) {
+        if (p->kind == PL_TRASH)
+            trash_prepare();
+        else if (p->kind != PL_MOUNT && p->kind != PL_BOOKMARK)
+            mkdir(p->path, 0755);
+    }
+    navigate(p->path);
 }
 
 static void list_click(int idx, int b, unsigned state, int rx, int ry)
@@ -83,42 +97,73 @@ void mouse_on_press(xcb_button_press_event_t *e)
     }
     int bx = e->event_x, by = e->event_y, b = e->detail;
     Layout l = layout_get();
+    if (dnd_active())
+        return;
     if (b == 4 || b == 5) {
-        g.top += b == 4 ? -cfg.scroll_lines : cfg.scroll_lines;
-        layout_clamp_top(&l);
+        int d = b == 4 ? -cfg.scroll_lines : cfg.scroll_lines;
+        if (bx < SIDE_W && by >= TB_H) {
+            g.side_top += d;
+            layout_clamp_side();
+        } else {
+            g.top += d;
+            layout_clamp_top(&l);
+        }
         g.dirty = true;
         return;
     }
-    if (b != 1 && b != 3)
+    if (b != 1 && b != 2 && b != 3)
         return;
     g.dirty = true;
     if (by < TB_H) {
+        TI *t = NULL;
+        int x = 0;
         if (b == 1 && bx >= UP_X && bx < UP_X + BTN && by >= BTN_Y && by < BTN_Y + BTN) {
             g.focus = F_LIST;
             nav_up();
-        } else if (b == 1 && bx >= PATH_X && bx < PATH_X + layout_path_w() && by >= TB_PAD && by < TB_PAD + FLD_H) {
-            g.focus = F_PATH;
-            ti_click(&g.path, PATH_X, bx);
-        } else if (b == 1 && bx >= layout_search_x() && bx < layout_search_x() + SEARCH_W && by >= TB_PAD && by < TB_PAD + FLD_H) {
-            g.focus = F_SEARCH;
-            ti_click(&g.search, layout_search_x(), bx);
-        } else {
+            return;
+        }
+        if (bx >= PATH_X && bx < PATH_X + layout_path_w() && by >= TB_PAD && by < TB_PAD + FLD_H) {
+            t = &g.path;
+            x = PATH_X;
+        } else if (bx >= layout_search_x() && bx < layout_search_x() + SEARCH_W && by >= TB_PAD && by < TB_PAD + FLD_H) {
+            t = &g.search;
+            x = layout_search_x();
+        }
+        if (t && b == 1) {
+            g.focus = t == &g.path ? F_PATH : F_SEARCH;
+            if (e->time - g.ti_click_time < 400) { /* double click */
+                ti_select_all(t);
+            } else {
+                ti_click(t, x, bx, e->state & XCB_MOD_MASK_SHIFT);
+                g.ti_drag = t;
+            }
+            g.ti_click_time = e->time;
+        } else if (!t) {
             g.focus = F_LIST;
         }
         return;
     }
     g.focus = F_LIST;
     if (bx < SIDE_W) {
-        int i = place_at(by);
+        int i = layout_place_at(by);
         if (i < 0)
             return;
-        if (b == 3) {
+        if (b == 3)
             menu_place(i, e->root_x, e->root_y);
-        } else if (!g.places[i].mounted) {
-            start_mount(g.places[i].path, 'm');
-        } else {
-            navigate(g.places[i].path);
-        }
+        else if (b == 2 && g.places[i].mounted)
+            tab_new(g.places[i].path, false);
+        else if (b == 1)
+            open_place(i);
+        return;
+    }
+    if (by < TB_H + TABS_H) {
+        int t = tab_at(bx);
+        if (t == g.ntabs && b == 1)
+            tab_new(g.cwd, true);
+        else if (t >= 0 && t < g.ntabs && (b == 2 || (b == 1 && tab_close_hit(t, bx))))
+            tab_close(t);
+        else if (t >= 0 && t < g.ntabs && b == 1)
+            tab_switch(t);
         return;
     }
     if (by < l.ly || by >= l.ly + l.lh)
@@ -140,6 +185,12 @@ void mouse_on_press(xcb_button_press_event_t *e)
     int idx = layout_hit(&l, bx, by);
     if (b == 3) {
         list_click(idx, 3, e->state, e->root_x, e->root_y);
+        return;
+    }
+    if (b == 2) { /* middle click on a folder: open in a background tab */
+        char full[PATH_MAX];
+        if (idx >= 0 && g.v[idx].is_dir && !path_join(full, sizeof full, g.cwd, g.v[idx].name))
+            tab_new(full, false);
         return;
     }
     /* the click itself is done on release, unless the pointer is dragged: then a rubber band selects */
@@ -172,6 +223,11 @@ void mouse_on_release(xcb_button_release_event_t *e)
     if (e->detail != 1)
         return;
     g.drag_sb = false;
+    g.ti_drag = NULL;
+    if (dnd_active()) {
+        dnd_release(e->time);
+        return;
+    }
     if (!g.band_pend)
         return;
     bool moved = g.band_on;
@@ -195,9 +251,35 @@ void mouse_on_motion(xcb_motion_notify_event_t *e)
         }
         return;
     }
+    if (g.ti_drag) {
+        if (g.ti_drag == &g.path || g.ti_drag == &g.search) {
+            ti_click(g.ti_drag, g.ti_drag == &g.path ? PATH_X : layout_search_x(), e->event_x, true);
+            g.dirty = true;
+        } else if (dlg.open && e->event == dlg.win) {
+            dlg_motion(e->event_x);
+        }
+        return;
+    }
+    if (dnd_active()) {
+        dnd_motion(e->root_x, e->root_y, e->state, e->time);
+        return;
+    }
     if (g.band_pend && e->event == g.win) {
         Layout l = layout_get();
         int dx = e->event_x - g.band_px, dy = e->event_y - g.band_py;
+        if (!g.band_on && dx * dx + dy * dy > sc(4) * sc(4) && g.band_idx >= 0 && g.band_idx < (int)g.n &&
+            !(g.band_state & (XCB_MOD_MASK_SHIFT))) {
+            /* the press was on an entry: drag the files (Ctrl at drop time copies) */
+            if (!g.v[g.band_idx].sel) {
+                clear_sel();
+                g.v[g.band_idx].sel = true;
+                g.anchor = g.band_idx;
+            }
+            g.band_pend = false;
+            dnd_begin();
+            dnd_motion(e->root_x, e->root_y, e->state, e->time);
+            return;
+        }
         if (!g.band_on && dx * dx + dy * dy > sc(4) * sc(4)) {
             g.band_on = true;
             g.band_add = (g.band_state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT)) != 0;

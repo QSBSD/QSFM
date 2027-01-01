@@ -1,5 +1,6 @@
 #include "util/path.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int path_join(char *out, size_t n, const char *dir, const char *name)
@@ -26,4 +27,13 @@ void path_parent(const char *p, char *out, size_t n)
         snprintf(out, n, "/");
     else
         *s = 0;
+}
+
+void path_expand(const char *s, char *out, size_t n)
+{
+    const char *home = getenv("HOME");
+    if (s[0] == '~' && (s[1] == '/' || !s[1]) && home)
+        snprintf(out, n, "%s%s", home, s + 1);
+    else
+        snprintf(out, n, "%s", s);
 }

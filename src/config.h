@@ -16,6 +16,8 @@ typedef struct {
     char start_dir[512];
     char opener[128];
     char terminal[256];
+    char dir_desktop[512], dir_downloads[512], dir_videos[512], dir_pictures[512], dir_music[512], dir_trash[512];
+    bool trash_hidden;
 
     uint32_t c_bg, c_toolbar, c_sidebar, c_border, c_text, c_text_dim;
     uint32_t c_selection, c_selection_text, c_place_selection, c_focus;
@@ -24,7 +26,9 @@ typedef struct {
 
 extern Config cfg;
 
+#include <stddef.h>
 void config_load(void);
+bool config_dir(char *out, size_t n);
 /* collects problems found at startup; they are shown in a dialog and printed to stderr */
 void config_warn(const char *fmt, ...);
 const char *config_warnings(void);

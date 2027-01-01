@@ -1,5 +1,6 @@
 #include "util/textinput.h"
 #include "util/utf8.h"
+#include <X11/keysym.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -7,8 +8,31 @@ void ti_set(TI *t, const char *s)
 {
     snprintf(t->buf, sizeof t->buf, "%s", s);
     t->len = (int)strlen(t->buf);
-    t->cur = t->len;
+    t->cur = t->sel = t->len;
     t->first = 0;
+}
+
+void ti_select_all(TI *t)
+{
+    t->sel = 0;
+    t->cur = t->len;
+}
+
+bool ti_sel_range(const TI *t, int *a, int *b)
+{
+    *a = t->cur < t->sel ? t->cur : t->sel;
+    *b = t->cur < t->sel ? t->sel : t->cur;
+    return *a != *b;
+}
+
+void ti_delete_sel(TI *t)
+{
+    int a, b;
+    if (!ti_sel_range(t, &a, &b))
+        return;
+    memmove(t->buf + a, t->buf + b, (size_t)(t->len - b + 1));
+    t->len -= b - a;
+    t->cur = t->sel = a;
 }
 
 static int prev_char(const TI *t, int pos)
@@ -58,40 +82,73 @@ static void ti_insert(TI *t, uint32_t cp)
     t->len += n;
 }
 
-int ti_key(TI *t, uint32_t ks, uint32_t cp)
+void ti_paste(TI *t, const char *s, int n)
 {
+    ti_delete_sel(t);
+    for (int i = 0; i < n && s[i];) {
+        uint32_t cp;
+        int k = u8_decode(s + i, &cp);
+        if (k <= 0)
+            break;
+        if (cp >= 0x20 && cp != 0x7f)
+            ti_insert(t, cp);
+        i += k;
+    }
+    t->sel = t->cur;
+}
+
+int ti_key(TI *t, uint32_t ks, uint32_t cp, bool shift)
+{
+    int a, b;
+    bool has = ti_sel_range(t, &a, &b);
     switch (ks) {
-    case 0xff08: /* BackSpace */
-        if (t->cur > 0) {
+    case XK_BackSpace:
+        if (has) {
+            ti_delete_sel(t);
+        } else if (t->cur > 0) {
             int p = prev_char(t, t->cur);
             memmove(t->buf + p, t->buf + t->cur, (size_t)(t->len - t->cur + 1));
             t->len -= t->cur - p;
-            t->cur = p;
+            t->cur = t->sel = p;
         }
         return 1;
-    case 0xffff: /* Delete */
-        if (t->cur < t->len) {
+    case XK_Delete:
+        if (has) {
+            ti_delete_sel(t);
+        } else if (t->cur < t->len) {
             int q = next_char(t, t->cur);
             memmove(t->buf + t->cur, t->buf + q, (size_t)(t->len - q + 1));
             t->len -= q - t->cur;
         }
         return 1;
-    case 0xff51: /* Left */
-        if (t->cur > 0) t->cur = prev_char(t, t->cur);
-        return 1;
-    case 0xff53: /* Right */
-        if (t->cur < t->len) t->cur = next_char(t, t->cur);
-        return 1;
-    case 0xff50: /* Home */
+    case XK_Left:
+        if (has && !shift)
+            t->cur = a;
+        else if (t->cur > 0)
+            t->cur = prev_char(t, t->cur);
+        break;
+    case XK_Right:
+        if (has && !shift)
+            t->cur = b;
+        else if (t->cur < t->len)
+            t->cur = next_char(t, t->cur);
+        break;
+    case XK_Home:
         t->cur = 0;
-        return 1;
-    case 0xff57: /* End */
+        break;
+    case XK_End:
         t->cur = t->len;
-        return 1;
+        break;
+    default:
+        if (cp) {
+            ti_delete_sel(t);
+            ti_insert(t, cp);
+            t->sel = t->cur;
+            return 1;
+        }
+        return 0;
     }
-    if (cp) {
-        ti_insert(t, cp);
-        return 1;
-    }
-    return 0;
+    if (!shift)
+        t->sel = t->cur;
+    return 1;
 }

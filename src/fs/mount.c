@@ -1,5 +1,6 @@
 #include "fs/mount.h"
 #include "app.h"
+#include "fs/opctx.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,35 +56,19 @@ static void *mount_thread(void *arg)
         }
     }
     atomic_store(&g.places_dirty, 1);
-    atomic_store(&g.busy, 0);
     free(m);
-    wake();
+    op_end();
     return NULL;
 }
 
 /* main thread, g.mtx held */
 void start_mount(const char *mp, char op)
 {
-    int exp = 0;
-    if (!atomic_compare_exchange_strong(&g.busy, &exp, 1)) {
-        err_msg("Операция уже выполняется");
-        return;
-    }
     MntJob *m = calloc(1, sizeof *m);
-    if (!m) {
-        atomic_store(&g.busy, 0);
+    if (!m)
         return;
-    }
     m->op = op;
     snprintf(m->mp, sizeof m->mp, "%s", mp);
-    atomic_store(&g.opkind, OP_MOUNT);
-    pthread_t t;
-    int r = pthread_create(&t, NULL, mount_thread, m);
-    if (r) {
-        atomic_store(&g.busy, 0);
+    if (!op_start(OP_MOUNT, mount_thread, m))
         free(m);
-        err_set("pthread_create", r);
-    } else {
-        pthread_detach(t);
-    }
 }

@@ -1,6 +1,8 @@
 #include "ui/font.h"
 #include "app.h"
 #include "config.h"
+#include "ui/gfx.h"
+#include "util/path.h"
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -9,7 +11,6 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
-#include <xcb/xcb_image.h>
 
 #define OLD_DEFAULT "-misc-fixed-medium-r-normal--*-*-*-*-c-*-iso10646-1"
 
@@ -21,7 +22,7 @@ typedef struct {
 
 static FT_Library ft;
 static FT_Face face;
-static Glyph *pages[256]; /* 256 code points per page */
+static Glyph *pages[0x1100]; /* 256 code points per page, all of Unicode */
 
 static bool ends_with(const char *s, const char *suf)
 {
@@ -101,11 +102,7 @@ static bool load_named(const char *want)
     char file[1024];
     int idx = 0;
     if (looks_like_path(want)) {
-        const char *home = getenv("HOME");
-        if (want[0] == '~' && (want[1] == '/' || !want[1]) && home)
-            snprintf(file, sizeof file, "%s%s", home, want + 1);
-        else
-            snprintf(file, sizeof file, "%s", want);
+        path_expand(want, file, sizeof file);
         if (access(file, R_OK)) {
             config_warn("Файл шрифта «%s» не найден или недоступен.", file);
             return false;
@@ -169,7 +166,9 @@ bool font_init(void)
 
 static const Glyph *glyph(uint32_t cp)
 {
-    Glyph **pg = &pages[(cp >> 8) & 255];
+    if (cp > 0x10FFFF)
+        cp = '?';
+    Glyph **pg = &pages[cp >> 8];
     if (!*pg) {
         *pg = calloc(256, sizeof(Glyph));
         if (!*pg)
@@ -205,18 +204,18 @@ static uint32_t mix(uint32_t fg, uint32_t old, unsigned a)
     return (r << 16) | (gg << 8) | b;
 }
 
-void font_draw(int x, int y, const xcb_char2b_t *s, int n, uint32_t fg, uint32_t bg)
+void font_draw(int x, int y, const uint32_t *s, int n, uint32_t fg, uint32_t bg)
 {
     if (n <= 0 || !face)
         return;
     int w = n * g.cw, h = g.fh;
-    uint32_t *pix = malloc((size_t)w * (size_t)h * sizeof *pix);
+    uint32_t *pix = gfx_pixels((size_t)w * (size_t)h);
     if (!pix)
         return;
     for (size_t i = 0; i < (size_t)w * (size_t)h; i++)
         pix[i] = bg;
     for (int i = 0; i < n; i++) {
-        const Glyph *gl = glyph((uint32_t)(s[i].byte1 << 8 | s[i].byte2));
+        const Glyph *gl = glyph(s[i]);
         if (!gl || !gl->cov)
             continue;
         int gx = i * g.cw + gl->left, gy = g.asc - gl->top;
@@ -234,18 +233,5 @@ void font_draw(int x, int y, const xcb_char2b_t *s, int n, uint32_t fg, uint32_t
             }
         }
     }
-    uint32_t stride = (uint32_t)w * 4;
-    uint8_t *buf = malloc((size_t)stride * (size_t)h);
-    xcb_image_t *im = buf ? xcb_image_create_native(g.c, (uint16_t)w, (uint16_t)h, XCB_IMAGE_FORMAT_Z_PIXMAP, g.depth,
-                                                    NULL, stride * (uint32_t)h, buf)
-                          : NULL;
-    if (im) {
-        for (int j = 0; j < h; j++)
-            for (int i = 0; i < w; i++)
-                xcb_image_put_pixel(im, (uint32_t)i, (uint32_t)j, pix[(size_t)j * (size_t)w + (size_t)i]);
-        xcb_image_put(g.c, g.dr, g.gc, im, (int16_t)x, (int16_t)y, 0);
-        xcb_image_destroy(im);
-    }
-    free(buf);
-    free(pix);
+    gfx_put(x, y, w, h, pix);
 }

@@ -1,6 +1,10 @@
 #include "ui/dialog.h"
 #include "fs/delete.h"
 #include "fs/selection.h"
+#include "fs/dirsize.h"
+#include "ui/transfer.h"
+#include "ui/winprops.h"
+#include "util/fmt.h"
 #include "ui/clipboard.h"
 #include "ui/gfx.h"
 #include "ui/nav.h"
@@ -8,6 +12,7 @@
 #include "ui/ti_view.h"
 #include "util/path.h"
 #include "util/utf8.h"
+#include <X11/keysym.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -38,27 +43,54 @@ static int dlg_text_y(void)
     return dlg_th() + sc(13);
 }
 
-static void dlg_labels(const char *lb[2])
+enum { B_OK, B_CANCEL, B_COPYPATH, B_OVERWRITE, B_RENAME };
+
+/* fills the buttons of the dialog, returns their number */
+static int dlg_buttons(int id[3], const char *lb[3])
 {
-    lb[0] = "OK";
-    lb[1] = "Отмена";
-    if (dlg.kind == DK_CONFIRM) {
-        lb[0] = "Да";
-        lb[1] = "Нет";
-    } else if (dlg.kind == DK_PROPS) {
-        lb[0] = dlg.copied ? "Скопировано" : "Копировать путь";
-        lb[1] = "OK";
+    int n = 0;
+#define ADD(i, l) (id[n] = (i), lb[n] = (l), n++)
+    switch (dlg.kind) {
+    case DK_MSG:
+        ADD(B_OK, "OK");
+        break;
+    case DK_CONFIRM:
+        ADD(B_OK, "Да");
+        ADD(B_CANCEL, "Нет");
+        break;
+    case DK_PROPS:
+        ADD(B_COPYPATH, dlg.copied ? "Скопировано" : "Копировать путь");
+        ADD(B_CANCEL, "OK");
+        break;
+    case DK_CONFLICT:
+        if (dlg.can_overwrite)
+            ADD(B_OVERWRITE, "Перезаписать");
+        ADD(B_RENAME, "Переименовать");
+        ADD(B_CANCEL, "Отмена");
+        break;
+    default:
+        ADD(B_OK, "OK");
+        ADD(B_CANCEL, "Отмена");
     }
+#undef ADD
+    return n;
 }
 
 static int dlg_btn_w(void)
 {
-    const char *lb[2];
-    dlg_labels(lb);
-    int n = imax(u8_len("Отмена"), imax(u8_len(lb[0]), u8_len(lb[1])));
+    int id[3];
+    const char *lb[3];
+    int n = u8_len("Отмена");
+    for (int i = 0, k = dlg_buttons(id, lb); i < k; i++)
+        n = imax(n, u8_len(lb[i]));
     if (dlg.kind == DK_PROPS)
         n = imax(n, u8_len("Копировать путь"));
-    return imax(sc(90), n * g.cw + sc(30));
+    return imax(sc(90), n * g.cw + sc(dlg.kind == DK_CONFLICT ? 20 : 30));
+}
+
+static bool dlg_has_input(void)
+{
+    return dlg.kind == DK_INPUT || dlg.kind == DK_CONFLICT;
 }
 
 static void dlg_wrap(const char *msg)
@@ -94,11 +126,13 @@ static int dlg_input_y(void)
 
 static void dlg_btn(int i, int *x, int *y, int *w, int *h)
 {
-    int nb = dlg.kind == DK_MSG ? 1 : 2;
+    int id[3];
+    const char *lb[3];
+    int nb = dlg_buttons(id, lb), gap = sc(10);
     *w = dlg_btn_w();
     *h = FLD_H;
     *y = dlg.h - FLD_H - sc(12);
-    *x = nb == 1 ? (dlg.w - *w) / 2 : (i == 0 ? dlg.w / 2 - *w - sc(5) : dlg.w / 2 + sc(5));
+    *x = (dlg.w - nb * *w - (nb - 1) * gap) / 2 + i * (*w + gap);
 }
 
 void dlg_draw(void)
@@ -112,11 +146,11 @@ void dlg_draw(void)
     gfx_text(sc(10), 1 + (dlg_th() - g.fh) / 2, dlg.title, C_SEL_TEXT, C_SEL, dlg.w - 2 * sc(10));
     for (int i = 0; i < dlg.nl; i++)
         gfx_text(m, dlg_text_y() + i * dlg_lh(), dlg.lines[i], C_TEXT, C_SIDE, dlg.w - 2 * m);
-    if (dlg.kind == DK_INPUT)
+    if (dlg_has_input())
         ti_draw(&dlg.in, m, dlg_input_y(), dlg.w - 2 * m, FLD_H, true, NULL);
-    const char *lb[2];
-    dlg_labels(lb);
-    for (int i = 0; i < (dlg.kind == DK_MSG ? 1 : 2); i++) {
+    int id[3];
+    const char *lb[3];
+    for (int i = 0, k = dlg_buttons(id, lb); i < k; i++) {
         int x, y, w, h;
         dlg_btn(i, &x, &y, &w, &h);
         gfx_fill(x, y, w, h, C_BTN);
@@ -139,9 +173,11 @@ void dlg_open(int kind, int action, const char *title, const char *msg, const ch
     if (arg)
         snprintf(dlg.arg, sizeof dlg.arg, "%s", arg);
     dlg_wrap(msg);
-    dlg.h = dlg_text_y() + dlg.nl * dlg_lh() + (kind == DK_INPUT ? FLD_H + sc(12) : sc(6)) + FLD_H + sc(24);
-    if (kind == DK_INPUT)
+    dlg.h = dlg_text_y() + dlg.nl * dlg_lh() + (dlg_has_input() ? FLD_H + sc(12) : sc(6)) + FLD_H + sc(24);
+    if (dlg_has_input()) {
         ti_set(&dlg.in, init ? init : "");
+        ti_select_all(&dlg.in);
+    }
     int x = (g.W - dlg.w) / 2, y = (g.H - dlg.h) / 3;
     xcb_translate_coordinates_reply_t *r =
         xcb_translate_coordinates_reply(g.c, xcb_translate_coordinates(g.c, g.win, g.scr->root, 0, 0), NULL);
@@ -154,7 +190,12 @@ void dlg_open(int kind, int action, const char *title, const char *msg, const ch
         x = 0;
     if (y < 0)
         y = 0;
-    dlg.win = gfx_create_win(x, y, dlg.w, dlg.h, true, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_BUTTON_PRESS);
+    /* an ordinary (managed) window: wmctrl and xdotool can see and close it */
+    dlg.win = gfx_create_win(x, y, dlg.w, dlg.h, false,
+                             XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_BUTTON_PRESS |
+                                 XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_BUTTON_1_MOTION |
+                                 XCB_EVENT_MASK_STRUCTURE_NOTIFY);
+    win_set_props(dlg.win, dlg.title, true, x, y, dlg.w, dlg.h);
     xcb_map_window(g.c, dlg.win);
     dlg.open = true;
 }
@@ -163,12 +204,43 @@ static void dlg_close(void)
 {
     if (!dlg.open)
         return;
+    if (dlg.kind == DK_PROPS)
+        dirsize_stop();
+    if (g.ti_drag == &dlg.in)
+        g.ti_drag = NULL;
     xcb_destroy_window(g.c, dlg.win);
     if (dlg.paths)
         paths_free(dlg.paths, dlg.npaths);
     dlg.paths = NULL;
     dlg.open = false;
     g.dirty = true;
+}
+
+void dlg_dismiss(void)
+{
+    bool conflict = dlg.open && dlg.kind == DK_CONFLICT;
+    dlg_close();
+    if (conflict)
+        transfer_cancel();
+}
+
+void dlg_size_ready(void)
+{
+    long long b, f, d;
+    int inc;
+    if (!dirsize_poll(&b, &f, &d, &inc) || !dlg.open || dlg.kind != DK_PROPS)
+        return;
+    for (int i = 0; i < dlg.nl; i++) {
+        if (strncmp(dlg.lines[i], "Размер:", strlen("Размер:")))
+            continue;
+        char h[32];
+        human_size(b, h, sizeof h);
+        snprintf(dlg.lines[i], sizeof dlg.lines[i], "Размер: %s%s (%lld байт)", inc ? "не менее " : "", h, b);
+        if (i + 1 < dlg.nl && !strncmp(dlg.lines[i + 1], "Содержит:", strlen("Содержит:")))
+            snprintf(dlg.lines[i + 1], sizeof dlg.lines[0], "Содержит: файлов %lld, папок %lld", f, d);
+        dlg_draw();
+        break;
+    }
 }
 
 static void dlg_ok(void)
@@ -230,17 +302,51 @@ static void dlg_ok(void)
     reload_dir();
 }
 
-void dlg_key(uint32_t ks, uint32_t cp)
+static void dlg_press_button(int id)
 {
-    if (ks == 0xff0d) {
-        dlg_ok();
-        return;
-    }
-    if (ks == 0xff1b) {
+    char name[1024];
+    switch (id) {
+    case B_COPYPATH:
+        clip_copy_text(dlg.arg);
+        dlg.copied = true;
+        dlg_draw();
+        break;
+    case B_OVERWRITE:
         dlg_close();
+        transfer_overwrite();
+        break;
+    case B_RENAME:
+        snprintf(name, sizeof name, "%s", dlg.in.buf);
+        dlg_close();
+        transfer_rename(name);
+        break;
+    case B_OK:
+        dlg_ok();
+        break;
+    default:
+        dlg_dismiss();
+    }
+}
+
+void dlg_key(uint32_t ks, uint32_t cp, uint32_t base, unsigned state)
+{
+    if (ks == XK_Return) {
+        /* Enter never overwrites */
+        dlg_press_button(dlg.kind == DK_CONFLICT ? B_RENAME : B_OK);
         return;
     }
-    if (dlg.kind == DK_INPUT && ti_key(&dlg.in, ks, cp))
+    if (ks == XK_Escape) {
+        dlg_dismiss();
+        return;
+    }
+    if (state & XCB_MOD_MASK_CONTROL) {
+        if (dlg_has_input() && ti_shortcut(&dlg.in, base))
+            dlg_draw();
+        else if (dlg.kind == DK_PROPS && base == 'c')
+            dlg_press_button(B_COPYPATH);
+        return;
+    }
+    if (dlg_has_input() && ti_key(&dlg.in, ks, cp, state & XCB_MOD_MASK_SHIFT))
         dlg_draw();
 }
 
@@ -248,25 +354,31 @@ void dlg_press(xcb_button_press_event_t *e)
 {
     if (e->detail != 1)
         return;
-    for (int i = 0; i < (dlg.kind == DK_MSG ? 1 : 2); i++) {
+    int id[3];
+    const char *lb[3];
+    for (int i = 0, k = dlg_buttons(id, lb); i < k; i++) {
         int x, y, w, h;
         dlg_btn(i, &x, &y, &w, &h);
         if (e->event_x >= x && e->event_x < x + w && e->event_y >= y && e->event_y < y + h) {
-            if (i == 0 && dlg.kind == DK_PROPS) {
-                clip_copy_text(dlg.arg);
-                dlg.copied = true;
-                dlg_draw();
-            } else if (i == 0) {
-                dlg_ok();
-            } else {
-                dlg_close();
-            }
+            dlg_press_button(id[i]);
             return;
         }
     }
     int iy = dlg_input_y();
-    if (dlg.kind == DK_INPUT && e->event_y >= iy && e->event_y < iy + FLD_H) {
-        ti_click(&dlg.in, sc(16), e->event_x);
+    if (dlg_has_input() && e->event_y >= iy && e->event_y < iy + FLD_H) {
+        if (e->time - g.ti_click_time < 400) {
+            ti_select_all(&dlg.in);
+        } else {
+            ti_click(&dlg.in, sc(16), e->event_x, e->state & XCB_MOD_MASK_SHIFT);
+            g.ti_drag = &dlg.in;
+        }
+        g.ti_click_time = e->time;
         dlg_draw();
     }
+}
+
+void dlg_motion(int x)
+{
+    ti_click(&dlg.in, sc(16), x, true);
+    dlg_draw();
 }

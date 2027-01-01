@@ -44,9 +44,3 @@ int svg_render(const char *svg, int size, SvgBitmap *out)
     out->rgba = buf;
     return 0;
 }
-
-void svg_free(SvgBitmap *b)
-{
-    free(b->rgba);
-    memset(b, 0, sizeof *b);
-}

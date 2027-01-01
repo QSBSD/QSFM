@@ -57,7 +57,7 @@ Everything is configured in `~/.config/QSFM/config.conf` after the first launch.
 
 **FreeBSD**
 ```
-sudo pkg install libxcb xcb-util-image xcb-util-keysyms xcb-util-cursor freetype2 fontconfig pkgconf gmake
+sudo pkg install libxcb xorgproto xcb-util-keysyms xcb-util-cursor freetype2 fontconfig pkgconf gmake
 gmake
 
 ./QSFM
@@ -65,7 +65,7 @@ gmake
 
 **Ubuntu/Debian**
 ```
-sudo apt install build-essential pkg-config libxcb1-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-cursor-dev libfreetype-dev libfontconfig1-dev
+sudo apt install build-essential pkg-config libxcb1-dev x11proto-dev libxcb-keysyms1-dev libxcb-cursor-dev libfreetype-dev libfontconfig1-dev
 make
 
 ./QSFM

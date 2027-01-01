@@ -1,9 +1,11 @@
 #include "ui/view.h"
 #include "app.h"
+#include "ui/font.h"
 #include "ui/gfx.h"
 #include "ui/icons.h"
 #include "ui/layout.h"
 #include "ui/nav.h"
+#include "ui/tabs.h"
 #include "ui/theme.h"
 #include "ui/ti_view.h"
 #include "util/fmt.h"
@@ -29,38 +31,45 @@ static void draw_sidebar(void)
     gfx_fill(0, TB_H, SIDE_W, h, C_SIDE);
     gfx_fill(SIDE_W - 1, TB_H, 1, h, C_BORDER);
     gfx_text(sc(10), TB_H + (PLACE_Y0 - TB_H - g.fh) / 2, "Места", C_TEXT, C_SIDE, SIDE_W - sc(20));
-    for (int i = 0; i < g.nplaces; i++) {
-        int y = PLACE_Y0 + i * PLACE_H;
-        if (y + PLACE_H > g.H - ST_H)
+    static const int icon[] = {IC_HOME,  IC_DESK,  IC_DRIVE, IC_DOWNLOADS, IC_PICTURES,
+                               IC_MUSIC, IC_VIDEOS, IC_TRASH, IC_BOOKMARK};
+    layout_clamp_side();
+    for (int r = 0; r < layout_side_visible(); r++) {
+        int i = layout_row_place(r), y = PLACE_Y0 + r * PLACE_H;
+        if (i == -2 || y + PLACE_H > g.H - ST_H)
             break;
+        if (i == -1) {
+            gfx_text(sc(10), y + (PLACE_H - g.fh) / 2, "Закладки", C_TEXT, C_SIDE, SIDE_W - sc(20));
+            continue;
+        }
         Place *p = &g.places[i];
-        uint32_t bg = strcmp(g.cwd, p->path) == 0 ? C_PLACE_SEL : C_SIDE;
-        int ic = p->kind == 0 ? IC_HOME : p->kind == 1 ? IC_DESK : (p->mounted ? IC_DRIVE : IC_DRIVE_OFF);
+        bool drop = i == g.drop_place;
+        uint32_t bg = drop ? C_SEL : strcmp(g.cwd, p->path) == 0 ? C_PLACE_SEL : C_SIDE;
+        int ic = p->kind == PL_MOUNT && !p->mounted ? IC_DRIVE_OFF : icon[p->kind];
         gfx_fill(0, y, SIDE_W - 1, PLACE_H, bg);
-        icon_draw(ic, sc(10), y + (PLACE_H - met.icon) / 2, bg, false);
+        icon_draw(ic, sc(10), y + (PLACE_H - met.icon) / 2, bg, drop);
         int tx = sc(10) + met.icon + sc(8);
-        gfx_text(tx, y + (PLACE_H - g.fh) / 2, p->label, p->mounted ? C_TEXT : C_DIM, bg, SIDE_W - tx - sc(8));
+        gfx_text(tx, y + (PLACE_H - g.fh) / 2, p->label, drop ? C_SEL_TEXT : p->mounted ? C_TEXT : C_DIM, bg,
+                 SIDE_W - tx - sc(8));
     }
 }
 
 /* name under the icon: wrapped by characters, at most NAME_LINES lines, centred */
 static void draw_name(int x, int y, int w, const char *name, uint32_t fg, uint32_t bg)
 {
-    xcb_char2b_t buf[256];
-    int n = gfx_u8_to_c2b(name, buf, 255);
+    uint32_t buf[256];
+    int n = gfx_u8_to_cp(name, buf, 256);
     int maxc = w / g.cw;
     if (maxc < 1)
         maxc = 1;
     if (n > NAME_LINES * maxc) {
         n = NAME_LINES * maxc;
-        if (n >= 3) {
-            buf[n - 1].byte1 = buf[n - 2].byte1 = 0;
-            buf[n - 1].byte2 = buf[n - 2].byte2 = '.';
-        }
+        if (n >= 3)
+            buf[n - 1] = buf[n - 2] = '.';
     }
     for (int i = 0, off = 0; i < NAME_LINES && off < n; i++, off += maxc) {
         int k = n - off < maxc ? n - off : maxc;
-        gfx_draw_c2b(x + (w - k * g.cw) / 2, y + i * g.fh, buf + off, k, fg, bg);
+        font_draw(x + (w - k * g.cw) / 2, y + i * g.fh, buf + off, k, fg, bg);
     }
 }
 
@@ -76,10 +85,11 @@ static void draw_list(void)
             if (idx >= g.n || y >= l.ly + l.lh)
                 break;
             Entry *e = &g.v[idx];
-            uint32_t bg = e->sel ? C_SEL : C_BG, fg = e->sel ? C_SEL_TEXT : C_TEXT;
-            if (e->sel)
+            bool hl = e->sel || (int)idx == g.drop_idx;
+            uint32_t bg = hl ? C_SEL : C_BG, fg = hl ? C_SEL_TEXT : C_TEXT;
+            if (hl)
                 gfx_fill(x + 1, y + 1, l.cellw - 2, l.cellh - 2, bg);
-            icon_draw(e->is_dir ? IC_FOLDER : IC_FILE, x + (l.cellw - met.icon_big) / 2, y + sc(6), bg, e->sel);
+            icon_draw(e->is_dir ? IC_FOLDER : IC_FILE, x + (l.cellw - met.icon_big) / 2, y + sc(6), bg, hl);
             draw_name(x + sc(4), y + sc(6) + met.icon_big + sc(4), l.cellw - 2 * sc(4), e->name, fg, bg);
         }
     }
@@ -120,7 +130,7 @@ static void draw_status(void)
     }
     int tw = g.W - sc(8);
     if (atomic_load(&g.busy)) {
-        static const char *names[] = {"", "Копирование", "Удаление", "Монтирование"};
+        static const char *names[] = {"", "Копирование", "Удаление", "Монтирование", "Перемещение"};
         int op = atomic_load(&g.opkind);
         long long tot = atomic_load(&g.total), dn = atomic_load(&g.done);
         char sz[32], sz2[32];
@@ -133,7 +143,7 @@ static void draw_status(void)
             gfx_fill(g.W - pw - sc(8), y + (ST_H - ph) / 2, (int)(pw * dn / tot), ph, C_THUMB);
             tw = g.W - pw - sc(20);
         } else {
-            snprintf(s, sizeof s, "%s…", names[op >= 0 && op <= 3 ? op : 0]);
+            snprintf(s, sizeof s, "%s…", names[op >= 0 && op <= 4 ? op : 0]);
         }
     }
     gfx_text(sc(8), y + (ST_H - g.fh) / 2, s, C_TEXT, C_TB, tw);
@@ -145,6 +155,7 @@ void redraw(void)
     gfx_fill(0, 0, g.W, g.H, C_BG);
     draw_list();
     draw_sidebar();
+    tabs_draw();
     draw_toolbar();
     draw_status();
     xcb_copy_area(g.c, g.back, g.win, g.gc, 0, 0, 0, 0, (uint16_t)g.W, (uint16_t)g.H);

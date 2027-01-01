@@ -2,6 +2,7 @@
 #include "app.h"
 #include "fs/opctx.h"
 #include "fs/selection.h"
+#include "fs/trash.h"
 #include "util/path.h"
 #include <dirent.h>
 #include <errno.h>
@@ -25,7 +26,7 @@ int rm_tree(const char *path, Ctx *c)
         }
         struct dirent *de;
         while ((de = readdir(d))) {
-            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            if (is_dot(de->d_name))
                 continue;
             char sub[PATH_MAX];
             if (path_join(sub, sizeof sub, path, de->d_name)) {
@@ -71,43 +72,24 @@ static void *delete_thread(void *arg)
             post_err(c.ctx, errno);
             break;
         }
+        trash_forget(j->paths[i]);
     }
     paths_free(j->paths, j->n);
     free(j);
-    atomic_store(&g.busy, 0);
-    atomic_store(&g.reload, 1);
-    wake();
+    op_end();
     return NULL;
 }
 
 /* main thread, g.mtx held; takes ownership of paths */
 void start_delete(char **paths, int n)
 {
-    int exp = 0;
-    if (!atomic_compare_exchange_strong(&g.busy, &exp, 1)) {
-        err_msg("Операция уже выполняется");
-        paths_free(paths, n);
-        return;
-    }
     DelJob *j = calloc(1, sizeof *j);
-    if (!j) {
-        atomic_store(&g.busy, 0);
-        paths_free(paths, n);
-        return;
+    if (j) {
+        j->paths = paths;
+        j->n = n;
+        if (op_start(OP_DELETE, delete_thread, j))
+            return;
     }
-    j->paths = paths;
-    j->n = n;
-    atomic_store(&g.opkind, OP_DELETE);
-    atomic_store(&g.done, 0);
-    atomic_store(&g.total, 0);
-    pthread_t t;
-    int r = pthread_create(&t, NULL, delete_thread, j);
-    if (r) {
-        atomic_store(&g.busy, 0);
-        paths_free(paths, n);
-        free(j);
-        err_set("pthread_create", r);
-    } else {
-        pthread_detach(t);
-    }
+    free(j);
+    paths_free(paths, n);
 }

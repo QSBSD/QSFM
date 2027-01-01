@@ -1,5 +1,9 @@
 #include "fs/places.h"
 #include "app.h"
+#include "config.h"
+#include "fs/bookmarks.h"
+#include "fs/selection.h"
+#include "fs/trash.h"
 #include <ctype.h>
 #include <fstab.h>
 #include <stdio.h>
@@ -70,12 +74,20 @@ void places_refresh(void)
     const char *home = getenv("HOME");
     if (!home || !*home)
         home = "/";
-    char desk[512];
     g.nplaces = 0;
-    place_add(place_label(home), home, 0, true);
-    snprintf(desk, sizeof desk, "%s/Desktop", home);
-    place_add(place_label(desk), desk, 1, true);
-    place_add("Корень (/)", "/", 2, true);
+    place_add(place_label(home), home, PL_HOME, true);
+    const struct {
+        const char *dir;
+        int kind;
+    } user[] = {{cfg.dir_desktop, PL_DESK},         {cfg.dir_downloads, PL_DOWNLOADS},
+                {cfg.dir_pictures, PL_PICTURES},    {cfg.dir_music, PL_MUSIC},
+                {cfg.dir_videos, PL_VIDEOS}};
+    for (size_t i = 0; i < sizeof user / sizeof *user; i++)
+        if (strcmp(user[i].dir, "-") && strcmp(user[i].dir, home))
+            place_add(place_label(user[i].dir), user[i].dir, user[i].kind, true);
+    if (!cfg.trash_hidden)
+        place_add("Корзина", trash_files_dir(), PL_TRASH, true);
+    place_add("Корень (/)", "/", PL_MOUNT, true);
 #if defined(__FreeBSD__)
     struct statfs *fs = NULL;
     int cnt = getmntinfo(&fs, MNT_NOWAIT);
@@ -83,7 +95,7 @@ void places_refresh(void)
         if (strncmp(fs[i].f_mntfromname, "/dev/", 5) != 0)
             continue;
         if (!place_has(fs[i].f_mntonname))
-            place_add(place_label(fs[i].f_mntonname), fs[i].f_mntonname, 2, true);
+            place_add(place_label(fs[i].f_mntonname), fs[i].f_mntonname, PL_MOUNT, true);
     }
 #else
     FILE *f = fopen("/proc/mounts", "r");
@@ -96,7 +108,7 @@ void places_refresh(void)
             if (strncmp(dev, "/dev/", 5) != 0 || strncmp(dev, "/dev/loop", 9) == 0)
                 continue;
             if (!place_has(mp))
-                place_add(place_label(mp), mp, 2, true);
+                place_add(place_label(mp), mp, PL_MOUNT, true);
         }
         fclose(f);
     }
@@ -112,7 +124,12 @@ void places_refresh(void)
             strncmp(fe->fs_spec, "PARTUUID=", 9) && strncmp(fe->fs_spec, "PARTLABEL=", 10))
             continue;
         if (!place_has(fe->fs_file))
-            place_add(place_label(fe->fs_file), fe->fs_file, 2, false);
+            place_add(place_label(fe->fs_file), fe->fs_file, PL_MOUNT, false);
     }
     endfsent();
+    int nb;
+    char **bm = bookmarks_load(&nb);
+    for (int i = 0; i < nb; i++)
+        place_add(place_label(bm[i]), bm[i], PL_BOOKMARK, true);
+    paths_free(bm, nb);
 }

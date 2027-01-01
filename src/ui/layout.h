@@ -12,4 +12,9 @@ int layout_search_x(void);
 int layout_path_w(void);
 /* index of the entry under the point, or -1 */
 int layout_hit(const Layout *l, int bx, int by);
+int layout_side_rows(void);
+int layout_side_visible(void);
+int layout_row_place(int row);
+int layout_place_at(int y);
+void layout_clamp_side(void);
 #endif

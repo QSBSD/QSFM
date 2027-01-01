@@ -5,7 +5,7 @@
 Layout layout_get(void)
 {
     Layout l;
-    l.ly = TB_H;
+    l.ly = TB_H + TABS_H;
     l.lh = g.H - ST_H - l.ly;
     if (l.lh < 0)
         l.lh = 0;
@@ -68,4 +68,53 @@ int layout_path_w(void)
 {
     int w = layout_search_x() - sc(8) - PATH_X;
     return w < sc(60) ? sc(60) : w;
+}
+
+/* rows of the side panel: one per place, plus the "Закладки" header before the first bookmark */
+static int first_bookmark(void)
+{
+    for (int i = 0; i < g.nplaces; i++)
+        if (g.places[i].kind == PL_BOOKMARK)
+            return i;
+    return g.nplaces;
+}
+
+int layout_side_rows(void)
+{
+    return g.nplaces + (first_bookmark() < g.nplaces);
+}
+
+int layout_side_visible(void)
+{
+    int n = (g.H - ST_H - PLACE_Y0) / PLACE_H;
+    return n < 1 ? 1 : n;
+}
+
+/* the place shown in a visible row: -1 the bookmarks header, -2 nothing */
+int layout_row_place(int row)
+{
+    int r = row + g.side_top, b = first_bookmark();
+    if (b < g.nplaces && r >= b) {
+        if (r == b)
+            return -1;
+        r--;
+    }
+    return r < g.nplaces ? r : -2;
+}
+
+int layout_place_at(int y)
+{
+    if (y < PLACE_Y0 || y >= g.H - ST_H)
+        return -1;
+    int i = layout_row_place((y - PLACE_Y0) / PLACE_H);
+    return i < 0 ? -1 : i;
+}
+
+void layout_clamp_side(void)
+{
+    int mx = layout_side_rows() - layout_side_visible();
+    if (g.side_top > mx)
+        g.side_top = mx;
+    if (g.side_top < 0)
+        g.side_top = 0;
 }

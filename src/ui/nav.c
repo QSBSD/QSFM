@@ -25,8 +25,39 @@ static void update_space(void)
     }
 }
 
+static struct timespec seen_mtime;
+
+static void note_mtime(void)
+{
+    struct stat st;
+    if (!stat(g.cwd, &st))
+        seen_mtime = st.st_mtim;
+}
+
+void nav_check_changed(void)
+{
+    struct stat st;
+    if (!g.searching && (stat(g.cwd, &st) || st.st_mtim.tv_sec != seen_mtime.tv_sec ||
+                         st.st_mtim.tv_nsec != seen_mtime.tv_nsec))
+        reload_dir();
+}
+
 void reload_dir(void)
 {
+    struct stat st;
+    if (stat(g.cwd, &st) && errno == ENOENT) { /* moved or deleted: go to what is left */
+        char p[PATH_MAX], up[PATH_MAX];
+        snprintf(p, sizeof p, "%s", g.cwd);
+        while (strcmp(p, "/") && stat(p, &st)) {
+            path_parent(p, up, sizeof up);
+            snprintf(p, sizeof p, "%s", up);
+        }
+        navigate(p);
+        return;
+    }
+    int top = g.top;
+    note_mtime();
+    g.want_top = top;
     update_space();
     ti_set(&g.search, "");
     start_load(g.cwd, "");
@@ -55,6 +86,8 @@ void navigate(const char *path)
     }
     snprintf(g.cwd, sizeof g.cwd, "%s", rp);
     update_space();
+    note_mtime();
+    g.want_top = -1;
     ti_set(&g.path, g.cwd);
     ti_set(&g.search, "");
     start_load(g.cwd, "");

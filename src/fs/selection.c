@@ -38,6 +38,31 @@ void paths_free(char **p, int n)
     free(p);
 }
 
+bool paths_push(char ***v, int *n, const char *s)
+{
+    char **nv = realloc(*v, (size_t)(*n + 1) * sizeof *nv);
+    if (!nv)
+        return false;
+    *v = nv;
+    if (!(nv[*n] = strdup(s)))
+        return false;
+    (*n)++;
+    return true;
+}
+
+char **paths_dup(char *const *src, int n, int *cnt)
+{
+    char **p = NULL;
+    *cnt = 0;
+    for (int i = 0; i < n; i++)
+        if (!paths_push(&p, cnt, src[i])) {
+            paths_free(p, *cnt);
+            *cnt = 0;
+            return NULL;
+        }
+    return p;
+}
+
 int sel_count(void)
 {
     int c = 0;
@@ -63,4 +88,12 @@ bool selected_is_dir(void)
         one = &g.v[i];
     }
     return one && one->is_dir;
+}
+
+bool selected_dir(char *out, size_t n)
+{
+    for (size_t i = 0; i < g.n; i++)
+        if (g.v[i].sel && g.v[i].is_dir)
+            return !path_join(out, n, g.cwd, g.v[i].name);
+    return false;
 }

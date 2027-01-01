@@ -18,6 +18,7 @@ void metrics_init(void);
 #define TB_PAD met.pad
 #define FLD_H met.fld_h
 #define TB_H met.tb_h
+#define TABS_H met.fld_h
 #define BTN met.btn
 #define BTN_Y ((met.tb_h - met.btn) / 2)
 #define UP_X met.up_x
